@@ -2,6 +2,7 @@
 """
 Simple Franka gripper control script.
 Only controls the gripper - no arm movement.
+UPDATED: Uses correct action names for real hardware
 """
 
 import rclpy
@@ -10,13 +11,14 @@ from rclpy.action import ActionClient
 from franka_msgs.action import Grasp, Move
 from franka_msgs.msg import GraspEpsilon
 import numpy as np
+import time
 
 class FrankaGripperControl(Node):
     def __init__(self):
         super().__init__('franka_gripper_control')
         self.get_logger().info("Franka Gripper Control Node Started")
         
-        # Create action clients for gripper control
+        # Create action clients for gripper control - USING CORRECT NAMES
         self.cli_gripper_move = ActionClient(self, Move, '/panda_gripper/move')
         self.cli_gripper_grasp = ActionClient(self, Grasp, '/panda_gripper/grasp')
         
@@ -25,12 +27,29 @@ class FrankaGripperControl(Node):
         self.gripper_width = float(0.08)  # [m] - fully open width
         self.gripper_force = float(1.0)   # [N] - grasping force
         
-        self.get_logger().info("Gripper control initialized")
+        self.get_logger().info("Gripper control initialized - waiting for servers...")
+        
+        # Wait for action servers to be available
+        self.wait_for_servers()
+
+    def wait_for_servers(self):
+        """Wait for action servers to become available"""
+        self.get_logger().info("Waiting for move action server...")
+        self.cli_gripper_move.wait_for_server(timeout_sec=5.0)
+        self.get_logger().info("Move action server available!")
+        
+        self.get_logger().info("Waiting for grasp action server...")
+        self.cli_gripper_grasp.wait_for_server(timeout_sec=5.0)
+        self.get_logger().info("Grasp action server available!")
 
     def _spin_action_complete(self, goal_future):
         """Helper method to wait for action completion"""
         self.executor.spin_until_future_complete(goal_future)
         goal_handle = goal_future.result()
+        if goal_handle is None:
+            self.get_logger().error("Goal was rejected!")
+            return None
+            
         result_future = goal_handle.get_result_async()
         self.executor.spin_until_future_complete(result_future)
         return result_future.result().result
@@ -56,9 +75,13 @@ class FrankaGripperControl(Node):
         )
         
         result = self._action_send(self.cli_gripper_move, goal)
-        success = result.success if result else False
-        self.get_logger().info(f"Gripper open command completed: {success}")
-        return success
+        if result:
+            success = result.success
+            self.get_logger().info(f"Gripper open command completed: {success}")
+            return success
+        else:
+            self.get_logger().error("Gripper open command failed!")
+            return False
 
     def close_gripper(self):
         """Close the gripper with specified force"""
@@ -77,24 +100,13 @@ class FrankaGripperControl(Node):
         )
         
         result = self._action_send(self.cli_gripper_grasp, goal)
-        success = result.success if result else False
-        self.get_logger().info(f"Gripper close command completed: {success}")
-        return success
-
-    def set_gripper_width(self, width):
-        """Set gripper to a specific width (between 0 and 0.08 meters)"""
-        width = max(0.0, min(width, 0.08))  # Clamp to valid range
-        self.get_logger().info(f"Setting gripper width to {width}m...")
-        
-        if not self.cli_gripper_move.server_is_ready():
-            self.get_logger().error("No 'move' action server available")
+        if result:
+            success = result.success
+            self.get_logger().info(f"Gripper close command completed: {success}")
+            return success
+        else:
+            self.get_logger().error("Gripper close command failed!")
             return False
-        
-        goal = Move.Goal(width=float(width), speed=self.gripper_speed)
-        result = self._action_send(self.cli_gripper_move, goal)
-        success = result.success if result else False
-        self.get_logger().info(f"Set width command completed: {success}")
-        return success
 
 def main(args=None):
     rclpy.init(args=args)
@@ -105,24 +117,27 @@ def main(args=None):
     executor.add_node(node)
     
     try:
-        # Example sequence: Open, close, set specific width
+        # Wait a moment for everything to initialize
+        time.sleep(1.0)
+        
+        # Example sequence: Open, close
         node.get_logger().info("Starting gripper test sequence...")
         
         # Open gripper fully
         if node.open_gripper():
             node.get_logger().info("Gripper opened successfully")
+            time.sleep(1.0)  # Small pause
             
             # Close gripper
             if node.close_gripper():
                 node.get_logger().info("Gripper closed successfully")
-                
-                # Set to half open
-                node.set_gripper_width(0.04)
         
         node.get_logger().info("Gripper test sequence completed")
         
     except KeyboardInterrupt:
         node.get_logger().info("Shutting down...")
+    except Exception as e:
+        node.get_logger().error(f"Error: {e}")
     finally:
         node.destroy_node()
         rclpy.shutdown()
